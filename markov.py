@@ -17,23 +17,23 @@ def tokenize(text: str) -> List[str]:
     """Simple tokenizer splitting on word boundaries and punctuation."""
     return re.findall(r"\w+|[^\w\s]", text, flags=re.UNICODE)
 
-def build_chain(tokens: List[str], order: int) -> Tuple[Dict[Tuple[str, ...], List[str]], Counter]:
-    """Build a Markov chain of given order from the list of tokens."""
-    chain: DefaultDict[Tuple[str, ...], List[str]] = defaultdict(list)
+def build_chain(tokens: List[str], order: int) -> Tuple[Dict[Tuple[str, ...], Counter], Counter]:
+    """Build a Markov chain of given order: how often each token follows each state."""
+    chain: DefaultDict[Tuple[str, ...], Counter] = defaultdict(Counter)
     starts: Counter = Counter()
 
     if len(tokens) <= order:
         return dict(chain), starts
 
     # Record starting states occasionally (every sentence-ish boundary)
-    boundary = {".", "!", "?", "\n"}
+    boundary = {".", "!", "?"}
     state = tuple(tokens[:order])
     starts[state] += 1
 
     for i in range(len(tokens) - order):
         state = tuple(tokens[i:i+order])
         nxt = tokens[i+order]
-        chain[state].append(nxt)
+        chain[state][nxt] += 1
 
         if tokens[i] in boundary:
             st = tuple(tokens[i+1:i+1+order])
@@ -42,13 +42,12 @@ def build_chain(tokens: List[str], order: int) -> Tuple[Dict[Tuple[str, ...], Li
 
     return dict(chain), starts
 
-def sample_next(options: List[str], temperature: float) -> str:
+def sample_next(options: Counter, temperature: float) -> str:
     """Sample the next token from options with temperature scaling."""
     # Temperature on discrete options by reweighting frequency.
     # If temperature is huge, it trends towards uniform.
     # If small, it heavily favors frequent options.
-    counts = Counter(options)
-    items = list(counts.items())
+    items = list(options.items())
 
     # Convert to weights with temperature shaping
     # weight = freq ** (1/temperature)
@@ -71,7 +70,7 @@ def sample_next(options: List[str], temperature: float) -> str:
             return tok
     return items[-1][0]
 
-def generate(chain: Dict[Tuple[str, ...], List[str]],
+def generate(chain: Dict[Tuple[str, ...], Counter],
              starts: Counter,
              order: int,
              length: int,
@@ -81,11 +80,15 @@ def generate(chain: Dict[Tuple[str, ...], List[str]],
     if not chain:
         return ["[empty chain: give me more text, chef]"]
 
-    if seed_tokens and len(seed_tokens) >= order:
-        state = tuple(seed_tokens[-order:])
-        if state not in chain:
-            # If seed state doesn't exist, just start somewhere random
-            state = random.choice(list(chain.keys()))
+    # A prompt shorter than the order can still pick a state that begins with it
+    seed = tuple(seed_tokens[-order:]) if seed_tokens else ()
+    seeded_states = [state for state in chain if state[:len(seed)] == seed] if seed else []
+
+    if seeded_states:
+        state = random.choice(seeded_states)
+    elif seed:
+        # If seed state doesn't exist, just start somewhere random
+        state = random.choice(list(chain.keys()))
     else:
         # Weighted start state if available, else random
         if starts:
@@ -114,13 +117,17 @@ def generate(chain: Dict[Tuple[str, ...], List[str]],
 def detokenize(tokens: List[str]) -> str:
     """Simple detokenizer to join tokens into a string."""
     s = ""
+    glue = True  # whether the next token attaches to the text so far
+    quoted = False
     for t in tokens:
-        if re.match(r"[^\w\s]", t):
-            s += t
-        else:
-            if s and not s.endswith((" ", "\n", "(", "[", "{", "“", "\"", "'")):
-                s += " "
-            s += t
+        opens = t in "([{“" or (t == '"' and not quoted)
+        if t == '"':
+            quoted = not quoted
+        if not glue and (opens or re.match(r"\w", t)):
+            s += " "
+        s += t
+        # Nothing follows an opening bracket or quote, or the apostrophe in "don't"
+        glue = opens or t in "'’"
     return s
 
 def main() -> None:

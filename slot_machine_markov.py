@@ -12,11 +12,11 @@ from __future__ import annotations
 import argparse
 import random
 from collections import defaultdict, Counter
-from typing import DefaultDict, Dict, List, Tuple
+from typing import DefaultDict, Dict, Tuple
 
-def build_char_chain(text: str, order: int) -> Tuple[Dict[str, List[str]], Counter]:
-    """Build a character-level Markov chain of given order from the text."""
-    chain: DefaultDict[str, List[str]] = defaultdict(list)
+def build_char_chain(text: str, order: int) -> Tuple[Dict[str, Counter], Counter]:
+    """Build a character-level Markov chain: how often each character follows each state."""
+    chain: DefaultDict[str, Counter] = defaultdict(Counter)
     starts: Counter = Counter()
 
     if len(text) <= order:
@@ -27,16 +27,15 @@ def build_char_chain(text: str, order: int) -> Tuple[Dict[str, List[str]], Count
     for i in range(len(text) - order):
         state = text[i:i+order]
         nxt = text[i+order]
-        chain[state].append(nxt)
+        chain[state][nxt] += 1
         if i == 0 or text[i-1] == "\n":
             starts[state] += 1
 
     return dict(chain), starts
 
-def sample_next(options: List[str], temperature: float) -> str:
+def sample_next(options: Counter, temperature: float) -> str:
     """Sample the next character from options with temperature scaling."""
-    counts = Counter(options)
-    items = list(counts.items())
+    items = list(options.items())
     if temperature <= 0:
         temperature = 1e-9
     expo = 1.0 / temperature
@@ -54,16 +53,20 @@ def sample_next(options: List[str], temperature: float) -> str:
             return ch
     return items[-1][0]
 
-def generate(chain: Dict[str, List[str]], starts: Counter, 
+def generate(chain: Dict[str, Counter], starts: Counter,
              order: int, length: int, temperature: float, prompt: str) -> str:
     """Generate a sequence of characters from the Markov chain."""
     if not chain:
-        return ""
+        return "[empty chain: give me more text, chef]"
 
-    if prompt and len(prompt) >= order:
-        state = prompt[-order:]
-        if state not in chain:
-            state = random.choice(list(chain.keys()))
+    # A prompt shorter than the order can still pick a state that begins with it
+    seed = prompt[-order:]
+    seeded_states = [state for state in chain if state.startswith(seed)] if seed else []
+
+    if seeded_states:
+        state = random.choice(seeded_states)
+    elif seed:
+        state = random.choice(list(chain.keys()))
     else:
         if starts:
             population = list(starts.keys())
